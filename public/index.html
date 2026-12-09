@@ -10,7 +10,7 @@
 </style>
 </head>
 <body>
-<div class="topbar"><span>AT ERES GEMACH</span><a href="#catalog">BROWSE COLLECTION</a></div>
+<div class="topbar"><span>AT ERES GEMACH</span><span style="display:flex;gap:18px;align-items:center"><a href="#catalog">BROWSE COLLECTION</a><a href="#" id="adminLink">ADMIN</a></span></div>
 <header class="hero"><div class="eyebrow">Ateres Gemach</div><h1>Borrow Beautifully.</h1><p>Thoughtful details for meaningful celebrations. Browse the collection, choose your dates, and send a borrowing request.</p><div class="ornament">✧ &nbsp; ✧ &nbsp; ✧</div></header>
 <main class="wrap" id="catalog">
 <div class="toolbar"><input class="field search" id="search" placeholder="Search the collection…"><select id="category"><option value="">All categories</option></select><select id="sort"><option value="name">Sort: A to Z</option><option value="category">Sort: Category</option></select><span class="count" id="count"></span></div>
@@ -62,7 +62,7 @@ function renderInventory(){const rows=adminData.items||[];$("#inventoryRows").in
 $$("[data-tab]").forEach(b=>b.addEventListener("click",()=>{$$("[data-tab]").forEach(x=>x.classList.toggle("active",x===b));$$(".admin-section").forEach(x=>x.classList.toggle("active",x.id===b.dataset.tab+"Section"))}));
 $("#addItemForm").addEventListener("submit",async e=>{e.preventDefault();const f=new FormData(e.target),data=Object.fromEntries(f.entries());data.quantity=Number(data.quantity);try{await api("/api/admin/items",{method:"POST",body:JSON.stringify(data)});e.target.reset();$("#addItemMsg").textContent="Item added.";await loadDashboard()}catch(ex){$("#addItemMsg").textContent=ex.message}});
 $("#logout").onclick=async()=>{try{await api("/api/admin/logout",{method:"POST",body:"{}"})}catch{}closeModal("dashboardModal")};
-$("#topbarAdmin")?.addEventListener("click",openAdmin);
+$("#adminLink").addEventListener("click",e=>{e.preventDefault();openAdmin()});
 loadItems();
 </script>
 </body></html>

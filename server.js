@@ -7,6 +7,7 @@ const rateLimit = require("express-rate-limit");
 const path = require("path");
 
 const app = express();
+app.set("trust proxy", 1);
 const PORT = process.env.PORT || 3000;
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD;
 const SESSION_SECRET = process.env.SESSION_SECRET;
@@ -92,7 +93,7 @@ app.use(session({
   secret: SESSION_SECRET,
   resave: false,
   saveUninitialized: false,
-  cookie: { httpOnly: true, sameSite: "strict", secure: process.env.NODE_ENV === "production", maxAge: 8 * 60 * 60 * 1000 }
+  cookie: { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", maxAge: 8 * 60 * 60 * 1000 }
 }));
 app.use(express.static(path.join(__dirname, "public")));
 
@@ -164,7 +165,7 @@ app.post("/api/admin/login", loginLimiter, (req,res,next) => {
   if (req.body.password !== ADMIN_PASSWORD) return res.status(401).json({error:"Incorrect password."});
   req.session.regenerate(err => {
     if (err) return next(err);
-    req.session.isAdmin = true; res.json({ok:true});
+    req.session.isAdmin = true; req.session.save(saveErr => saveErr ? next(saveErr) : res.json({ok:true}));
   });
 });
 app.post("/api/admin/logout", adminOnly, (req,res) => req.session.destroy(() => res.json({ok:true})));

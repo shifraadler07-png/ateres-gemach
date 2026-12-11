@@ -60,6 +60,7 @@ async function initializeDatabase() {
       status TEXT NOT NULL DEFAULT 'pending',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE requests ADD COLUMN IF NOT EXISTS donation_amount NUMERIC(10,2);
     CREATE INDEX IF NOT EXISTS requests_item_dates_idx ON requests(item_id, start_date, end_date);
     CREATE INDEX IF NOT EXISTS requests_status_idx ON requests(status);
   `);
@@ -144,15 +145,18 @@ app.get("/api/availability", async (req,res,next) => {
 });
 app.post("/api/requests", async (req,res,next) => {
   try {
-    const {itemId,name,email,phone="",startDate,endDate,notes=""} = req.body;
-    if (!itemId || !name?.trim() || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email||"") || !validDate(startDate) || !validDate(endDate) || endDate < startDate)
-      return res.status(400).json({error:"Please complete your name, valid email, and borrowing dates."});
+    const {itemId,name,email="",phone="",donationAmount,startDate,endDate,notes=""} = req.body;
+    const phoneDigits = String(phone).replace(/\D/g,"");
+    const donation = Number(donationAmount);
+    const emailValue = String(email||"").trim();
+    if (!itemId || !name?.trim() || phoneDigits.length < 7 || (emailValue && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) || !Number.isFinite(donation) || donation < 1 || donation > 10000 || !validDate(startDate) || !validDate(endDate) || endDate < startDate)
+      return res.status(400).json({error:"Please enter your name, a valid phone number, a donation of at least $1, and valid borrowing dates. Email is optional."});
     const item = await pool.query("SELECT id FROM items WHERE id=$1 AND active=TRUE",[Number(itemId)]);
     if (!item.rows.length) return res.status(404).json({error:"That item is no longer listed."});
     const check = await availability(Number(itemId),startDate,endDate);
     if (!check.available) return res.status(409).json({error:check.message,nextAvailable:check.nextAvailable});
-    const result = await pool.query("INSERT INTO requests (item_id,borrower_name,email,phone,start_date,end_date,notes) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id",
-      [Number(itemId),name.trim().slice(0,120),email.trim().slice(0,200),String(phone).slice(0,50),startDate,endDate,String(notes).slice(0,1000)]);
+    const result = await pool.query("INSERT INTO requests (item_id,borrower_name,email,phone,start_date,end_date,notes,donation_amount) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+      [Number(itemId),name.trim().slice(0,120),emailValue.slice(0,200),String(phone).trim().slice(0,50),startDate,endDate,String(notes).slice(0,1000),donation.toFixed(2)]);
     res.status(201).json({ok:true,requestId:result.rows[0].id,message:"Your request has been sent. It is pending Gemach approval."});
   } catch(e){next(e);}
 });

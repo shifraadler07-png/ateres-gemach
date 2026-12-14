@@ -5,6 +5,7 @@ const { Pool } = require("pg");
 const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const path = require("path");
+const fs = require("fs");
 
 const app = express();
 app.set("trust proxy", 1);
@@ -42,6 +43,7 @@ async function initializeDatabase() {
       description TEXT NOT NULL DEFAULT '',
       image_url TEXT NOT NULL DEFAULT '',
       quantity INTEGER NOT NULL DEFAULT 1 CHECK (quantity >= 1),
+      quantity_confirmed BOOLEAN NOT NULL DEFAULT TRUE,
       instructions TEXT NOT NULL DEFAULT '',
       active BOOLEAN NOT NULL DEFAULT TRUE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -61,6 +63,7 @@ async function initializeDatabase() {
       status TEXT NOT NULL DEFAULT 'pending',
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+    ALTER TABLE items ADD COLUMN IF NOT EXISTS quantity_confirmed BOOLEAN NOT NULL DEFAULT TRUE;
     ALTER TABLE requests ADD COLUMN IF NOT EXISTS donation_amount NUMERIC(10,2);
     CREATE INDEX IF NOT EXISTS requests_item_dates_idx ON requests(item_id, start_date, end_date);
     CREATE INDEX IF NOT EXISTS requests_status_idx ON requests(status);
@@ -103,9 +106,10 @@ const validDate = s => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) &&
 const overlaps = (a,b,c,d) => a <= d && c <= b;
 
 async function availability(itemId, start, end) {
-  const itemResult = await pool.query("SELECT quantity FROM items WHERE id=$1 AND active=TRUE", [itemId]);
+  const itemResult = await pool.query("SELECT quantity,quantity_confirmed FROM items WHERE id=$1 AND active=TRUE", [itemId]);
   if (!itemResult.rows.length) return { available:false, nextAvailable:null, message:"This item is not currently listed." };
   const item = itemResult.rows[0];
+  if (!item.quantity_confirmed) return { available:false, nextAvailable:null, message:"The Gemach is confirming the quantity for this item. Please contact the Gemach before requesting it." };
   const result = await pool.query("SELECT start_date::text,end_date::text FROM requests WHERE item_id=$1 AND status IN ('approved','checked_out') ORDER BY start_date", [itemId]);
   const bookings = result.rows;
   let enough = true;
@@ -135,7 +139,7 @@ async function availability(itemId, start, end) {
 }
 
 app.get("/api/items", async (req,res,next) => {
-  try { const r=await pool.query("SELECT id,name,category,subcategory,color,shape,description,image_url,quantity,instructions FROM items WHERE active=TRUE ORDER BY category,name"); res.json(r.rows); } catch(e){next(e);}
+  try { const r=await pool.query("SELECT id,name,category,subcategory,color,shape,description,image_url,quantity,quantity_confirmed,instructions FROM items WHERE active=TRUE ORDER BY category,name"); res.json(r.rows); } catch(e){next(e);}
 });
 app.get("/api/availability", async (req,res,next) => {
   try {
@@ -152,8 +156,9 @@ app.post("/api/requests", async (req,res,next) => {
     const emailValue = String(email||"").trim();
     if (!itemId || !name?.trim() || phoneDigits.length < 7 || (emailValue && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) || !Number.isFinite(donation) || donation < 1 || donation > 10000 || !validDate(startDate) || !validDate(endDate) || endDate < startDate)
       return res.status(400).json({error:"Please enter your name, a valid phone number, a donation of at least $1, and valid borrowing dates. Email is optional."});
-    const item = await pool.query("SELECT id FROM items WHERE id=$1 AND active=TRUE",[Number(itemId)]);
+    const item = await pool.query("SELECT id,quantity_confirmed FROM items WHERE id=$1 AND active=TRUE",[Number(itemId)]);
     if (!item.rows.length) return res.status(404).json({error:"That item is no longer listed."});
+    if (!item.rows[0].quantity_confirmed) return res.status(409).json({error:"The Gemach is confirming the quantity for this item. Please contact the Gemach before requesting it."});
     const check = await availability(Number(itemId),startDate,endDate);
     if (!check.available) return res.status(409).json({error:check.message,nextAvailable:check.nextAvailable});
     const result = await pool.query("INSERT INTO requests (item_id,borrower_name,email,phone,start_date,end_date,notes,donation_amount) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
@@ -189,6 +194,45 @@ app.post("/api/admin/items", adminOnly, async (req,res,next) => {
     res.json({ok:true,id:r.rows[0].id});
   } catch(e){next(e);}
 });
+app.post("/api/admin/import-inventory", adminOnly, async (req,res,next) => {
+  const client = await pool.connect();
+  try {
+    const manifest = JSON.parse(await fs.promises.readFile(path.join(__dirname,"public","inventory.json"),"utf8"));
+    if (!Array.isArray(manifest.items) || manifest.items.length !== 91) return res.status(400).json({error:"The inventory file did not contain the expected 91 listings."});
+    const normalize = value => String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,"");
+    const aliases = {
+      whitethreadedsequence:"whitethreadedsequin",
+      whitechifonrunners:"whitechiffonrunners",
+      whitebluewhickercarriage:"whitebluewickercarriage",
+      largeteffilinbox:"largetefillinbox"
+    };
+    const keyFor = name => aliases[normalize(name)] || normalize(name);
+    await client.query("BEGIN");
+    await client.query("SELECT pg_advisory_xact_lock(734920184)");
+    const existing = await client.query("SELECT id,name FROM items ORDER BY id FOR UPDATE");
+    const byKey = new Map();
+    for (const row of existing.rows) if (!byKey.has(keyFor(row.name))) byKey.set(keyFor(row.name),row);
+    let updated=0, inserted=0, unconfirmed=0;
+    for (const item of manifest.items) {
+      const quantityConfirmed = !/quantity not specified/i.test(item.description||"");
+      if (!quantityConfirmed) unconfirmed++;
+      const category = item.category === "Centerpieces" ? "Centerpieces" : item.category;
+      const values = [item.name,category,item.subcategory||"",item.color||"",item.shape||"",item.description||"",item.image_url||"",Math.max(1,Number(item.quantity)||1),item.instructions||"",quantityConfirmed];
+      const match = byKey.get(keyFor(item.name));
+      if (match) {
+        await client.query("UPDATE items SET name=$1,category=$2,subcategory=$3,color=$4,shape=$5,description=$6,image_url=$7,quantity=$8,instructions=$9,quantity_confirmed=$10 WHERE id=$11", [...values,match.id]);
+        updated++;
+      } else {
+        const result = await client.query("INSERT INTO items (name,category,subcategory,color,shape,description,image_url,quantity,instructions,quantity_confirmed) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",values);
+        byKey.set(keyFor(item.name),{id:result.rows[0].id,name:item.name});
+        inserted++;
+      }
+    }
+    await client.query("COMMIT");
+    res.json({ok:true,updated,inserted,unconfirmed});
+  } catch(e) { try{await client.query("ROLLBACK")}catch{} next(e); }
+  finally { client.release(); }
+});
 app.patch("/api/admin/items/:id", adminOnly, async (req,res,next) => {
   try {
     const {name,category,subcategory,color,shape,description,imageUrl,quantity,instructions,active} = req.body;
@@ -197,8 +241,8 @@ app.patch("/api/admin/items/:id", adminOnly, async (req,res,next) => {
     if (!old) return res.status(404).json({error:"Item not found."});
     const q = quantity === undefined ? old.quantity : Number(quantity);
     if (!Number.isInteger(q) || q<1 || q>500) return res.status(400).json({error:"Quantity must be from 1 to 500."});
-    await pool.query("UPDATE items SET name=$1,category=$2,subcategory=$3,color=$4,shape=$5,description=$6,image_url=$7,quantity=$8,instructions=$9,active=$10 WHERE id=$11",
-      [name ?? old.name,category ?? old.category,subcategory ?? old.subcategory,color ?? old.color,shape ?? old.shape,description ?? old.description,imageUrl ?? old.image_url,q,instructions ?? old.instructions,active === undefined ? old.active : Boolean(active),req.params.id]);
+    await pool.query("UPDATE items SET name=$1,category=$2,subcategory=$3,color=$4,shape=$5,description=$6,image_url=$7,quantity=$8,instructions=$9,active=$10,quantity_confirmed=$11 WHERE id=$12",
+      [name ?? old.name,category ?? old.category,subcategory ?? old.subcategory,color ?? old.color,shape ?? old.shape,description ?? old.description,imageUrl ?? old.image_url,q,instructions ?? old.instructions,active === undefined ? old.active : Boolean(active),quantity === undefined ? old.quantity_confirmed : true,req.params.id]);
     res.json({ok:true});
   } catch(e){next(e);}
 });

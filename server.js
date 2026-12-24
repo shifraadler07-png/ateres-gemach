@@ -49,7 +49,8 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       subcategory TEXT NOT NULL DEFAULT '',
       color TEXT NOT NULL DEFAULT '',
-      shape TEXT NOT NULL DEFAULT ''
+      shape TEXT NOT NULL DEFAULT '',
+      swatch_url TEXT NOT NULL DEFAULT ''
     );
     CREATE TABLE IF NOT EXISTS requests (
       id BIGSERIAL PRIMARY KEY,
@@ -64,6 +65,7 @@ async function initializeDatabase() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     ALTER TABLE items ADD COLUMN IF NOT EXISTS quantity_confirmed BOOLEAN NOT NULL DEFAULT TRUE;
+    ALTER TABLE items ADD COLUMN IF NOT EXISTS swatch_url TEXT NOT NULL DEFAULT '';
     ALTER TABLE requests ADD COLUMN IF NOT EXISTS donation_amount NUMERIC(10,2);
     CREATE INDEX IF NOT EXISTS requests_item_dates_idx ON requests(item_id, start_date, end_date);
     CREATE INDEX IF NOT EXISTS requests_status_idx ON requests(status);
@@ -139,7 +141,7 @@ async function availability(itemId, start, end) {
 }
 
 app.get("/api/items", async (req,res,next) => {
-  try { const r=await pool.query("SELECT id,name,category,subcategory,color,shape,description,image_url,quantity,quantity_confirmed,instructions FROM items WHERE active=TRUE ORDER BY category,name"); res.json(r.rows); } catch(e){next(e);}
+  try { const r=await pool.query("SELECT id,name,category,subcategory,color,shape,description,image_url,swatch_url,quantity,quantity_confirmed,instructions FROM items WHERE active=TRUE ORDER BY category,name"); res.json(r.rows); } catch(e){next(e);}
 });
 app.get("/api/availability", async (req,res,next) => {
   try {
@@ -217,13 +219,13 @@ app.post("/api/admin/import-inventory", adminOnly, async (req,res,next) => {
       const quantityConfirmed = !/quantity not specified/i.test(item.description||"");
       if (!quantityConfirmed) unconfirmed++;
       const category = item.category === "Centerpieces" ? "Centerpieces" : item.category;
-      const values = [item.name,category,item.subcategory||"",item.color||"",item.shape||"",item.description||"",item.image_url||"",Math.max(1,Number(item.quantity)||1),item.instructions||"",quantityConfirmed];
+      const values = [item.name,category,item.subcategory||"",item.color||"",item.shape||"",item.description||"",item.image_url||"",Math.max(1,Number(item.quantity)||1),item.instructions||"",quantityConfirmed,item.swatch_url||""];
       const match = byKey.get(keyFor(item.name));
       if (match) {
-        await client.query("UPDATE items SET name=$1,category=$2,subcategory=$3,color=$4,shape=$5,description=$6,image_url=$7,quantity=$8,instructions=$9,quantity_confirmed=$10 WHERE id=$11", [...values,match.id]);
+        await client.query("UPDATE items SET name=$1,category=$2,subcategory=$3,color=$4,shape=$5,description=$6,image_url=$7,quantity=$8,instructions=$9,quantity_confirmed=$10,swatch_url=$11 WHERE id=$12", [...values,match.id]);
         updated++;
       } else {
-        const result = await client.query("INSERT INTO items (name,category,subcategory,color,shape,description,image_url,quantity,instructions,quantity_confirmed) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING id",values);
+        const result = await client.query("INSERT INTO items (name,category,subcategory,color,shape,description,image_url,quantity,instructions,quantity_confirmed,swatch_url) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id",values);
         byKey.set(keyFor(item.name),{id:result.rows[0].id,name:item.name});
         inserted++;
       }

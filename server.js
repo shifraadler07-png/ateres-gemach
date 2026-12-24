@@ -6,6 +6,42 @@ const helmet = require("helmet");
 const rateLimit = require("express-rate-limit");
 const path = require("path");
 const fs = require("fs");
+const zlib = require("zlib");
+
+
+function applyCleanPhotoArchive() {
+  const archivePath = path.join(__dirname, "ateres_clean_tablecloth_photo_update.zip");
+  if (!fs.existsSync(archivePath)) return;
+  const zip = fs.readFileSync(archivePath);
+  let offset = 0, written = 0;
+  const allowedRoot = path.resolve(__dirname, "public", "inventory") + path.sep;
+  while (offset + 30 <= zip.length && zip.readUInt32LE(offset) === 0x04034b50) {
+    const flags = zip.readUInt16LE(offset + 6);
+    const method = zip.readUInt16LE(offset + 8);
+    const compressedSize = zip.readUInt32LE(offset + 18);
+    const nameLength = zip.readUInt16LE(offset + 26);
+    const extraLength = zip.readUInt16LE(offset + 28);
+    if (flags & 0x08) throw new Error("Photo archive uses an unsupported data-descriptor format.");
+    const nameStart = offset + 30;
+    const fileName = zip.subarray(nameStart, nameStart + nameLength).toString("utf8");
+    const dataStart = nameStart + nameLength + extraLength;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > zip.length) throw new Error("Photo archive is incomplete.");
+    if (fileName.startsWith("public/inventory/") && !fileName.endsWith("/")) {
+      const target = path.resolve(__dirname, fileName);
+      if (!target.startsWith(allowedRoot)) throw new Error("Photo archive contains an unsafe file path.");
+      const compressed = zip.subarray(dataStart, dataEnd);
+      const contents = method === 0 ? compressed : method === 8 ? zlib.inflateRawSync(compressed) : null;
+      if (!contents) throw new Error("Photo archive uses an unsupported compression method.");
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      fs.writeFileSync(target, contents);
+      written++;
+    }
+    offset = dataEnd;
+  }
+  if (!written) throw new Error("Photo archive contained no inventory photos.");
+  console.log("Applied " + written + " clean tablecloth photos and swatches from the updated PDF.");
+}
 
 const app = express();
 app.set("trust proxy", 1);
@@ -277,6 +313,8 @@ app.patch("/api/admin/requests/:id", adminOnly, async (req,res,next) => {
 });
 app.get("*", (req,res) => res.sendFile(path.join(__dirname,"public","index.html")));
 app.use((err,req,res,next)=>{console.error(err);res.status(500).json({error:"A server error occurred. Please try again."});});
+
+try { applyCleanPhotoArchive(); } catch (err) { console.error("Could not apply clean photo archive:", err); process.exit(1); }
 
 initializeDatabase().then(() => {
   app.listen(PORT, () => console.log("Gemach site running on port "+PORT+" with PostgreSQL."));

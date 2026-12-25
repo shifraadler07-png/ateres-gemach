@@ -158,6 +158,7 @@ async function initializeDatabase() {
     );
     ALTER TABLE items ADD COLUMN IF NOT EXISTS quantity_confirmed BOOLEAN NOT NULL DEFAULT TRUE;
     ALTER TABLE items ADD COLUMN IF NOT EXISTS swatch_url TEXT NOT NULL DEFAULT '';
+    ALTER TABLE items ADD COLUMN IF NOT EXISTS group_name TEXT NOT NULL DEFAULT '';
     ALTER TABLE requests ADD COLUMN IF NOT EXISTS donation_amount NUMERIC(10,2);
     CREATE INDEX IF NOT EXISTS requests_item_dates_idx ON requests(item_id, start_date, end_date);
     CREATE INDEX IF NOT EXISTS requests_status_idx ON requests(status);
@@ -234,7 +235,7 @@ async function availability(itemId, start, end) {
 
 app.get("/api/items", async (req,res,next) => {
   try {
-    const r = await pool.query("SELECT id,name,category,subcategory,color,shape,description,image_url,swatch_url,quantity,quantity_confirmed,instructions FROM items WHERE active=TRUE ORDER BY category,name");
+    const r = await pool.query("SELECT id,name,category,subcategory,color,shape,description,image_url,swatch_url,quantity,quantity_confirmed,instructions,group_name FROM items WHERE active=TRUE ORDER BY category,name");
     // Older database rows may not yet have swatch_url populated. Use the
     // checked-in inventory manifest as a safe read-only fallback so swatches
     // appear without requiring a separate admin import.
@@ -273,6 +274,42 @@ app.post("/api/requests", async (req,res,next) => {
     res.status(201).json({ok:true,requestId:result.rows[0].id,message:"Your request has been sent. It is pending Gemach approval."});
   } catch(e){next(e);}
 });
+app.post("/api/requests/batch", async (req,res,next) => {
+  const client = await pool.connect();
+  try {
+    const {itemIds,name,email="",phone="",donationAmount,startDate,endDate,notes=""} = req.body;
+    const ids = [...new Set((Array.isArray(itemIds)?itemIds:[]).map(Number))];
+    const phoneDigits = String(phone).replace(/\D/g,"");
+    const donation = Number(donationAmount);
+    const emailValue = String(email||"").trim();
+    if (!ids.length || ids.length>10 || ids.some(id=>!Number.isSafeInteger(id)||id<1) ||
+        !name?.trim() || phoneDigits.length<7 ||
+        (emailValue && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) ||
+        !Number.isFinite(donation) || donation<1 || donation>10000 ||
+        !validDate(startDate) || !validDate(endDate) || endDate<startDate)
+      return res.status(400).json({error:"Please select up to 10 options and enter your name, a valid phone number, a donation of at least $1, and valid borrowing dates."});
+    const selected = await pool.query("SELECT id,name,quantity_confirmed FROM items WHERE id=ANY($1::bigint[]) AND active=TRUE ORDER BY id", [ids]);
+    if (selected.rows.length!==ids.length) return res.status(404).json({error:"One or more selected options are no longer listed."});
+    for (const item of selected.rows) {
+      if (!item.quantity_confirmed) return res.status(409).json({error:"The Gemach is confirming the quantity for "+item.name+". Please contact the Gemach before requesting it."});
+      const check = await availability(item.id,startDate,endDate);
+      if (!check.available) return res.status(409).json({error:item.name+": "+check.message});
+    }
+    await client.query("BEGIN");
+    const requestIds=[];
+    for (let i=0;i<selected.rows.length;i++) {
+      const item=selected.rows[i];
+      const result=await client.query(
+        "INSERT INTO requests (item_id,borrower_name,email,phone,start_date,end_date,notes,donation_amount) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+        [item.id,name.trim().slice(0,120),emailValue.slice(0,200),String(phone).trim().slice(0,50),startDate,endDate,String(notes).slice(0,1000),i===0?donation.toFixed(2):"0.00"]
+      );
+      requestIds.push(result.rows[0].id);
+    }
+    await client.query("COMMIT");
+    res.status(201).json({ok:true,requestIds,count:requestIds.length,message:"Your request for "+selected.rows.map(x=>x.name).join(" and ")+" has been sent together. It is pending Gemach approval. Your donation pledge was recorded once for the full request."});
+  } catch(e) { try{await client.query("ROLLBACK")}catch{} next(e); }
+  finally { client.release(); }
+});
 app.post("/api/admin/login", loginLimiter, (req,res,next) => {
   if (req.body.password !== ADMIN_PASSWORD) return res.status(401).json({error:"Incorrect password."});
   req.session.regenerate(err => {
@@ -305,7 +342,7 @@ app.post("/api/admin/import-inventory", adminOnly, async (req,res,next) => {
   const client = await pool.connect();
   try {
     const manifest = JSON.parse(await fs.promises.readFile(path.join(__dirname,"public","inventory.json"),"utf8"));
-    if (!Array.isArray(manifest.items) || manifest.items.length !== 91) return res.status(400).json({error:"The inventory file did not contain the expected 91 listings."});
+    if (!Array.isArray(manifest.items) || manifest.items.length !== 92) return res.status(400).json({error:"The inventory file did not contain the expected 92 listings."});
     const normalize = value => String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,"");
     const aliases = {
       whitethreadedsequence:"whitethreadedsequin",
@@ -336,13 +373,13 @@ app.post("/api/admin/import-inventory", adminOnly, async (req,res,next) => {
       const quantityConfirmed = !/quantity not specified/i.test(item.description||"");
       if (!quantityConfirmed) unconfirmed++;
       const category = item.category === "Centerpieces" ? "Centerpieces" : item.category;
-      const values = [item.name,category,item.subcategory||"",item.color||"",item.shape||"",item.description||"",item.image_url||"",Math.max(1,Number(item.quantity)||1),item.instructions||"",quantityConfirmed,item.swatch_url||""];
+      const values = [item.name,category,item.subcategory||"",item.color||"",item.shape||"",item.description||"",item.image_url||"",Math.max(1,Number(item.quantity)||1),item.instructions||"",quantityConfirmed,item.swatch_url||"",item.group_name||""];
       const match = byKey.get(keyFor(item.name));
       if (match) {
-        await client.query("UPDATE items SET name=$1,category=$2,subcategory=$3,color=$4,shape=$5,description=$6,image_url=$7,quantity=$8,instructions=$9,quantity_confirmed=$10,swatch_url=$11 WHERE id=$12", [...values,match.id]);
+        await client.query("UPDATE items SET name=$1,category=$2,subcategory=$3,color=$4,shape=$5,description=$6,image_url=$7,quantity=$8,instructions=$9,quantity_confirmed=$10,swatch_url=$11,group_name=$12 WHERE id=$13", [...values,match.id]);
         updated++;
       } else {
-        const result = await client.query("INSERT INTO items (name,category,subcategory,color,shape,description,image_url,quantity,instructions,quantity_confirmed,swatch_url) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id",values);
+        const result = await client.query("INSERT INTO items (name,category,subcategory,color,shape,description,image_url,quantity,instructions,quantity_confirmed,swatch_url,group_name) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING id",values);
         byKey.set(keyFor(item.name),{id:result.rows[0].id,name:item.name});
         inserted++;
       }

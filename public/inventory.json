@@ -1038,7 +1038,8 @@
       "quantity": 9,
       "instructions": "Please handle with care and return in good condition.",
       "source_page": 40,
-      "source_text": "Black Pillar Candle Holders 9 holders    (6 black & gold candles)"
+      "source_text": "Black Pillar Candle Holders 9 holders    (6 black & gold candles)",
+      "group_name": "Black Pillar Candle Set"
     },
     {
       "name": "Black Candle Sticks",
@@ -1234,6 +1235,20 @@
       "instructions": "Please handle with care and return in good condition.",
       "source_page": 47,
       "source_text": "LED Tea Lights"
+    },
+    {
+      "name": "Black & Gold Candles",
+      "category": "Centerpieces",
+      "subcategory": "Decor",
+      "color": "Black / Gold",
+      "shape": "Candles",
+      "description": "6 black & gold candles listed separately from the holders so borrowers can choose candles, holders, or both.",
+      "image_url": "/inventory/p40-1.jpg",
+      "quantity": 6,
+      "instructions": "Please handle with care and return in good condition.",
+      "source_page": 40,
+      "source_text": "6 black & gold candles (listed separately from 9 black pillar candle holders)",
+      "group_name": "Black Pillar Candle Set"
     }
   ]
 }

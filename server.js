@@ -243,14 +243,14 @@ app.get("/api/items", async (req,res,next) => {
     // path or an absolute URL, and ignore query strings/cache-busting suffixes.
     const assetKey = value => String(value||"")
       .trim()
-      .replace(/^https?:\\/\\/[^/]+/i,"")
+      .replace(/^https?:\/\/[^/]+/i,"")
       .split(/[?#]/,1)[0]
-      .replace(/^\\/+|\\/+/g,"")
+      .replace(/^\/+|\/+/g,"")
       .toLowerCase();
     // Strip Unicode combining marks correctly before comparing item names.
     const normalize = value => String(value||"")
       .normalize("NFD")
-      .replace(/[\\u0300-\\u036f]/g,"")
+      .replace(/[\u0300-\u036f]/g,"")
       .toLowerCase()
       .replace(/[^a-z0-9]/g,"");
     const byImage = new Map(manifest.items

@@ -12,35 +12,91 @@ const zlib = require("zlib");
 function applyCleanPhotoArchive() {
   const archivePath = path.join(__dirname, "ateres_clean_tablecloth_photo_update.zip");
   if (!fs.existsSync(archivePath)) return;
+
   const zip = fs.readFileSync(archivePath);
-  let offset = 0, written = 0;
-  const allowedRoot = path.resolve(__dirname, "public", "inventory") + path.sep;
-  while (offset + 30 <= zip.length && zip.readUInt32LE(offset) === 0x04034b50) {
-    const flags = zip.readUInt16LE(offset + 6);
-    const method = zip.readUInt16LE(offset + 8);
-    const compressedSize = zip.readUInt32LE(offset + 18);
-    const nameLength = zip.readUInt16LE(offset + 26);
-    const extraLength = zip.readUInt16LE(offset + 28);
-    if (flags & 0x08) throw new Error("Photo archive uses an unsupported data-descriptor format.");
-    const nameStart = offset + 30;
-    const fileName = zip.subarray(nameStart, nameStart + nameLength).toString("utf8");
-    const dataStart = nameStart + nameLength + extraLength;
-    const dataEnd = dataStart + compressedSize;
-    if (dataEnd > zip.length) throw new Error("Photo archive is incomplete.");
-    if (fileName.startsWith("public/inventory/") && !fileName.endsWith("/")) {
-      const target = path.resolve(__dirname, fileName);
-      if (!target.startsWith(allowedRoot)) throw new Error("Photo archive contains an unsafe file path.");
-      const compressed = zip.subarray(dataStart, dataEnd);
-      const contents = method === 0 ? compressed : method === 8 ? zlib.inflateRawSync(compressed) : null;
-      if (!contents) throw new Error("Photo archive uses an unsupported compression method.");
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      fs.writeFileSync(target, contents);
-      written++;
-    }
-    offset = dataEnd;
+  const allowedRoot = path.resolve(__dirname, "public", "inventory");
+  const allowedPrefix = allowedRoot + path.sep;
+  const minEocdSize = 22;
+  let eocd = -1;
+
+  // Locate the ZIP end-of-central-directory record. The central directory
+  // contains the real sizes, so archives using data descriptors are supported.
+  for (let i = zip.length - minEocdSize; i >= Math.max(0, zip.length - 65557); i--) {
+    if (zip.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
   }
-  if (!written) throw new Error("Photo archive contained no inventory photos.");
-  console.log("Applied " + written + " clean tablecloth photos and swatches from the updated PDF.");
+  if (eocd < 0) throw new Error("Photo archive has no valid ZIP directory.");
+
+  const diskNumber = zip.readUInt16LE(eocd + 4);
+  const centralDisk = zip.readUInt16LE(eocd + 6);
+  const entriesOnDisk = zip.readUInt16LE(eocd + 8);
+  const entryCount = zip.readUInt16LE(eocd + 10);
+  const centralSize = zip.readUInt32LE(eocd + 12);
+  let offset = zip.readUInt32LE(eocd + 16);
+
+  if (diskNumber || centralDisk || entriesOnDisk !== entryCount) {
+    throw new Error("Multi-disk photo archives are not supported.");
+  }
+  if (entryCount === 0xffff || centralSize === 0xffffffff || offset === 0xffffffff) {
+    throw new Error("ZIP64 photo archives are not supported.");
+  }
+  if (offset + centralSize > eocd) throw new Error("Photo archive directory is incomplete.");
+
+  let written = 0;
+  for (let index = 0; index < entryCount; index++) {
+    if (offset + 46 > zip.length || zip.readUInt32LE(offset) !== 0x02014b50) {
+      throw new Error("Photo archive contains an invalid directory entry.");
+    }
+
+    const flags = zip.readUInt16LE(offset + 8);
+    const method = zip.readUInt16LE(offset + 10);
+    const compressedSize = zip.readUInt32LE(offset + 20);
+    const uncompressedSize = zip.readUInt32LE(offset + 24);
+    const nameLength = zip.readUInt16LE(offset + 28);
+    const extraLength = zip.readUInt16LE(offset + 30);
+    const commentLength = zip.readUInt16LE(offset + 32);
+    const localOffset = zip.readUInt32LE(offset + 42);
+    const entryEnd = offset + 46 + nameLength + extraLength + commentLength;
+    if (entryEnd > zip.length) throw new Error("Photo archive directory entry is incomplete.");
+
+    const rawName = zip.subarray(offset + 46, offset + 46 + nameLength).toString("utf8");
+    offset = entryEnd;
+
+    const fileName = rawName.replace(/\\/g, "/");
+    if (!fileName.startsWith("public/inventory/") || fileName.endsWith("/")) continue;
+    if (!/\.(jpe?g|png|webp)$/i.test(fileName)) continue;
+
+    const target = path.resolve(__dirname, fileName);
+    if (target !== allowedRoot && !target.startsWith(allowedPrefix)) {
+      throw new Error("Photo archive contains an unsafe file path.");
+    }
+    if (flags & 0x01) throw new Error("Encrypted photo archive entries are not supported.");
+    if (localOffset + 30 > zip.length || zip.readUInt32LE(localOffset) !== 0x04034b50) {
+      throw new Error("Photo archive contains an invalid local file header.");
+    }
+
+    const localNameLength = zip.readUInt16LE(localOffset + 26);
+    const localExtraLength = zip.readUInt16LE(localOffset + 28);
+    const dataStart = localOffset + 30 + localNameLength + localExtraLength;
+    const dataEnd = dataStart + compressedSize;
+    if (dataEnd > zip.length) throw new Error("Photo archive contains an incomplete image.");
+
+    const compressed = zip.subarray(dataStart, dataEnd);
+    let contents;
+    if (method === 0) contents = compressed;
+    else if (method === 8) contents = zlib.inflateRawSync(compressed);
+    else throw new Error("Photo archive uses an unsupported compression method.");
+
+    if (contents.length !== uncompressedSize) {
+      throw new Error("An image in the photo archive failed its size check.");
+    }
+
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(target, contents);
+    written++;
+  }
+
+  if (!written) throw new Error("Photo archive contained no inventory images.");
+  console.log("Applied " + written + " clean tablecloth photos and swatches.");
 }
 
 const app = express();
@@ -326,7 +382,12 @@ app.patch("/api/admin/requests/:id", adminOnly, async (req,res,next) => {
 app.get("*", (req,res) => res.sendFile(path.join(__dirname,"public","index.html")));
 app.use((err,req,res,next)=>{console.error(err);res.status(500).json({error:"A server error occurred. Please try again."});});
 
-try { applyCleanPhotoArchive(); } catch (err) { console.error("Could not apply clean photo archive:", err); process.exit(1); }
+try {
+  applyCleanPhotoArchive();
+} catch (err) {
+  // A bad optional photo archive must never take the whole Gemach website offline.
+  console.error("Could not apply clean photo archive; keeping existing photos:", err);
+}
 
 initializeDatabase().then(() => {
   app.listen(PORT, () => console.log("Gemach site running on port "+PORT+" with PostgreSQL."));

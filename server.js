@@ -233,7 +233,20 @@ async function availability(itemId, start, end) {
 }
 
 app.get("/api/items", async (req,res,next) => {
-  try { const r=await pool.query("SELECT id,name,category,subcategory,color,shape,description,image_url,swatch_url,quantity,quantity_confirmed,instructions FROM items WHERE active=TRUE ORDER BY category,name"); res.json(r.rows); } catch(e){next(e);}
+  try {
+    const r = await pool.query("SELECT id,name,category,subcategory,color,shape,description,image_url,swatch_url,quantity,quantity_confirmed,instructions FROM items WHERE active=TRUE ORDER BY category,name");
+    // Older database rows may not yet have swatch_url populated. Use the
+    // checked-in inventory manifest as a safe read-only fallback so swatches
+    // appear without requiring a separate admin import.
+    const manifest = JSON.parse(await fs.promises.readFile(path.join(__dirname,"public","inventory.json"),"utf8"));
+    const normalize = value => String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,"");
+    const byImage = new Map(manifest.items.filter(x=>x.image_url && x.swatch_url).map(x=>[x.image_url,x.swatch_url]));
+    const byName = new Map(manifest.items.filter(x=>x.swatch_url).map(x=>[normalize(x.name),x.swatch_url]));
+    res.json(r.rows.map(item=>({
+      ...item,
+      swatch_url: item.swatch_url || byImage.get(item.image_url) || byName.get(normalize(item.name)) || ""
+    })));
+  } catch(e){next(e);}
 });
 app.get("/api/availability", async (req,res,next) => {
   try {

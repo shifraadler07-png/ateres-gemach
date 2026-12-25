@@ -108,9 +108,9 @@ async function checkAvailability(){
   const results=await Promise.all(ids.map(async id=>{
    const item=items.find(x=>Number(x.id)===Number(id));
    const a=await api("/api/availability?itemId="+encodeURIComponent(id)+"&start="+encodeURIComponent(s)+"&end="+encodeURIComponent(e));
-   return (item?.name||"Selected option")+": "+a.message;
+   return {available:a.available,text:(item?.name||"Selected option")+": "+a.message};
   }));
-  msg.className="notice ok";msg.textContent=results.join(" ");
+  msg.className="notice "+(results.every(x=>x.available)?"ok":"error");msg.textContent=results.map(x=>x.text).join(" ");
  }catch(err){msg.className="notice error";msg.textContent=err.message}
 }
 ["startDate","endDate"].forEach(id=>$("#"+id).addEventListener("change",()=>{clearTimeout(availabilityTimer);availabilityTimer=setTimeout(checkAvailability,180)}));

@@ -242,7 +242,9 @@ app.post("/api/admin/import-inventory", adminOnly, async (req,res,next) => {
       whitethreadedsequence:"whitethreadedsequin",
       whitechifonrunners:"whitechiffonrunners",
       whitebluewhickercarriage:"whitebluewickercarriage",
-      largeteffilinbox:"largetefillinbox"
+      largeteffilinbox:"largetefillinbox",
+      fusciapinch:"fuchsiapinch",
+      goldmosiacvases:"goldmosaicvases"
     };
     const keyFor = name => aliases[normalize(name)] || normalize(name);
     await client.query("BEGIN");

@@ -239,12 +239,29 @@ app.get("/api/items", async (req,res,next) => {
     // checked-in inventory manifest as a safe read-only fallback so swatches
     // appear without requiring a separate admin import.
     const manifest = JSON.parse(await fs.promises.readFile(path.join(__dirname,"public","inventory.json"),"utf8"));
-    const normalize = value => String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,"");
-    const byImage = new Map(manifest.items.filter(x=>x.image_url && x.swatch_url).map(x=>[x.image_url,x.swatch_url]));
-    const byName = new Map(manifest.items.filter(x=>x.swatch_url).map(x=>[normalize(x.name),x.swatch_url]));
+    // Match asset paths consistently whether the database stores a relative
+    // path or an absolute URL, and ignore query strings/cache-busting suffixes.
+    const assetKey = value => String(value||"")
+      .trim()
+      .replace(/^https?:\\/\\/[^/]+/i,"")
+      .split(/[?#]/,1)[0]
+      .replace(/^\\/+|\\/+/g,"")
+      .toLowerCase();
+    // Strip Unicode combining marks correctly before comparing item names.
+    const normalize = value => String(value||"")
+      .normalize("NFD")
+      .replace(/[\\u0300-\\u036f]/g,"")
+      .toLowerCase()
+      .replace(/[^a-z0-9]/g,"");
+    const byImage = new Map(manifest.items
+      .filter(x=>x.image_url && x.swatch_url)
+      .map(x=>[assetKey(x.image_url),x.swatch_url]));
+    const byName = new Map(manifest.items
+      .filter(x=>x.swatch_url)
+      .map(x=>[normalize(x.name),x.swatch_url]));
     res.json(r.rows.map(item=>({
       ...item,
-      swatch_url: item.swatch_url || byImage.get(item.image_url) || byName.get(normalize(item.name)) || ""
+      swatch_url: item.swatch_url || byImage.get(assetKey(item.image_url)) || byName.get(normalize(item.name)) || ""
     })));
   } catch(e){next(e);}
 });

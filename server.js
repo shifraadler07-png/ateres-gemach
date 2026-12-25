@@ -274,6 +274,42 @@ app.post("/api/requests", async (req,res,next) => {
     res.status(201).json({ok:true,requestId:result.rows[0].id,message:"Your request has been sent. It is pending Gemach approval."});
   } catch(e){next(e);}
 });
+app.post("/api/requests/batch", async (req,res,next) => {
+  const client = await pool.connect();
+  try {
+    const {itemIds,name,email="",phone="",donationAmount,startDate,endDate,notes=""} = req.body;
+    const ids = [...new Set((Array.isArray(itemIds)?itemIds:[]).map(Number))];
+    const phoneDigits = String(phone).replace(/\D/g,"");
+    const donation = Number(donationAmount);
+    const emailValue = String(email||"").trim();
+    if (!ids.length || ids.length>10 || ids.some(id=>!Number.isSafeInteger(id)||id<1) ||
+        !name?.trim() || phoneDigits.length<7 ||
+        (emailValue && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailValue)) ||
+        !Number.isFinite(donation) || donation<1 || donation>10000 ||
+        !validDate(startDate) || !validDate(endDate) || endDate<startDate)
+      return res.status(400).json({error:"Please select up to 10 options and enter your name, a valid phone number, a donation of at least $1, and valid borrowing dates."});
+    const selected = await pool.query("SELECT id,name,quantity_confirmed FROM items WHERE id=ANY($1::bigint[]) AND active=TRUE ORDER BY id", [ids]);
+    if (selected.rows.length!==ids.length) return res.status(404).json({error:"One or more selected options are no longer listed."});
+    for (const item of selected.rows) {
+      if (!item.quantity_confirmed) return res.status(409).json({error:"The Gemach is confirming the quantity for "+item.name+". Please contact the Gemach before requesting it."});
+      const check = await availability(item.id,startDate,endDate);
+      if (!check.available) return res.status(409).json({error:item.name+": "+check.message});
+    }
+    await client.query("BEGIN");
+    const requestIds=[];
+    for (let i=0;i<selected.rows.length;i++) {
+      const item=selected.rows[i];
+      const result=await client.query(
+        "INSERT INTO requests (item_id,borrower_name,email,phone,start_date,end_date,notes,donation_amount) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id",
+        [item.id,name.trim().slice(0,120),emailValue.slice(0,200),String(phone).trim().slice(0,50),startDate,endDate,String(notes).slice(0,1000),i===0?donation.toFixed(2):"0.00"]
+      );
+      requestIds.push(result.rows[0].id);
+    }
+    await client.query("COMMIT");
+    res.status(201).json({ok:true,requestIds,count:requestIds.length,message:"Your request for "+selected.rows.map(x=>x.name).join(" and ")+" has been sent together. It is pending Gemach approval. Your donation pledge was recorded once for the full request."});
+  } catch(e) { try{await client.query("ROLLBACK")}catch{} next(e); }
+  finally { client.release(); }
+});
 app.post("/api/admin/login", loginLimiter, (req,res,next) => {
   if (req.body.password !== ADMIN_PASSWORD) return res.status(401).json({error:"Incorrect password."});
   req.session.regenerate(err => {

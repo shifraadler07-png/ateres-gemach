@@ -249,7 +249,17 @@ app.post("/api/admin/import-inventory", adminOnly, async (req,res,next) => {
     await client.query("SELECT pg_advisory_xact_lock(734920184)");
     const existing = await client.query("SELECT id,name FROM items ORDER BY id FOR UPDATE");
     const byKey = new Map();
-    for (const row of existing.rows) if (!byKey.has(keyFor(row.name))) byKey.set(keyFor(row.name),row);
+    const duplicateIds = [];
+    const manifestKeys = new Set(manifest.items.map(item => keyFor(item.name)));
+    for (const row of existing.rows) {
+      const key = keyFor(row.name);
+      if (!byKey.has(key)) byKey.set(key,row);
+      else if (manifestKeys.has(key)) duplicateIds.push({id:row.id,keepId:byKey.get(key).id});
+    }
+    for (const duplicate of duplicateIds) {
+      await client.query("UPDATE requests SET item_id=$1 WHERE item_id=$2",[duplicate.keepId,duplicate.id]);
+      await client.query("DELETE FROM items WHERE id=$1",[duplicate.id]);
+    }
     let updated=0, inserted=0, unconfirmed=0;
     for (const item of manifest.items) {
       const quantityConfirmed = !/quantity not specified/i.test(item.description||"");

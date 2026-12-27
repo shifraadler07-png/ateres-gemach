@@ -241,11 +241,13 @@ app.get("/api/items", async (req,res,next) => {
     // appear without requiring a separate admin import.
     const manifest = JSON.parse(await fs.promises.readFile(path.join(__dirname,"public","inventory.json"),"utf8"));
     const normalize = value => String(value||"").normalize("NFD").replace(/[\\u0300-\\u036f]/g,"").toLowerCase().replace(/[^a-z0-9]/g,"");
-    const byImage = new Map(manifest.items.filter(x=>x.image_url && x.swatch_url).map(x=>[x.image_url,x.swatch_url]));
+    const byImage = new Map(manifest.items.filter(x=>x.image_url).map(x=>[x.image_url,x.swatch_url || ""]));
     const byName = new Map(manifest.items.filter(x=>x.swatch_url).map(x=>[normalize(x.name),x.swatch_url]));
     res.json(r.rows.map(item=>({
       ...item,
-      swatch_url: item.swatch_url || byImage.get(item.image_url) || byName.get(normalize(item.name)) || ""
+      // The checked-in manifest is authoritative for known inventory photos,
+      // including an intentionally blank swatch when no separate swatch exists.
+      swatch_url: byImage.has(item.image_url) ? byImage.get(item.image_url) : (item.swatch_url || byName.get(normalize(item.name)) || "")
     })));
   } catch(e){next(e);}
 });
